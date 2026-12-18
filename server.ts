@@ -3,7 +3,7 @@ import { createServer as createViteServer } from 'vite';
 import fs from 'fs';
 import path from 'path';
 import dotenv from 'dotenv';
-import { createApiApp } from './server/apiApp';
+import { createApiApp } from './api/_apiApp';
 
 dotenv.config();
 

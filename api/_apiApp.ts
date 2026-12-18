@@ -418,7 +418,8 @@ function extractGoogleDriveFileId(rawUrl: string): string | null {
     return null;
   }
 
-  const pathMatch = parsed.pathname.match(/\/(?:file\/)?d\/([a-zA-Z0-9_-]{10,80})/);
+  // Matches /file/d/<ID>, /file/u/0/d/<ID>, /d/<ID>, or ?id=<ID>
+  const pathMatch = parsed.pathname.match(/\/d\/([a-zA-Z0-9_-]{10,80})/);
   const candidate = pathMatch?.[1] || parsed.searchParams.get('id') || '';
 
   if (/^[a-zA-Z0-9_-]{10,80}$/.test(candidate)) {
@@ -779,6 +780,15 @@ async function downloadDriveFileToSession(
 export function createApiApp(): express.Express {
   const app = express();
 
+  // Prevent Express body-parser from stalling if an upstream serverless runtime already parsed req.body
+  app.use((req, _res, next) => {
+    const anyReq = req as unknown as { _body?: boolean; body?: unknown };
+    if (anyReq.body !== undefined && anyReq.body !== null && typeof anyReq.body === 'object') {
+      anyReq._body = true;
+    }
+    next();
+  });
+
   app.use(express.json({ limit: '16mb' }));
 
   app.get('/api/health', (_req, res) => {
@@ -928,7 +938,7 @@ export function createApiApp(): express.Express {
         try {
           await resolved.response.body?.cancel();
         } catch {
-          // ignore stream cancel
+          // ignore
         }
 
         if (resolved.totalBytes <= 0) {
@@ -969,7 +979,6 @@ export function createApiApp(): express.Express {
       }
     }
 
-    // Stateful Express mode (AI Studio / Cloud Run / Local Node server)
     const sessionId = crypto.randomUUID();
     const filePath = getSafeDriveSessionFilePath(sessionId);
     if (!filePath) {
@@ -993,7 +1002,7 @@ export function createApiApp(): express.Express {
     return res.json({ sessionId, stateless: false });
   });
 
-  // Google Drive Step 2: Poll server-side download status (stateful Express mode)
+  // Google Drive Step 2: Poll server-side download status
   app.get('/api/drive/status/:sessionId', (req, res) => {
     const sessionId = String(req.params.sessionId || '');
     if (sessionId.startsWith('sl.')) {
@@ -1038,11 +1047,10 @@ export function createApiApp(): express.Express {
     });
   });
 
-  // Google Drive Step 3: Stream <= 3MB chunks to browser (stateless on Vercel, disk on Express)
+  // Google Drive Step 3: Stream <= 3MB chunks to browser
   app.get('/api/drive/chunk/:sessionId', async (req, res) => {
     const sessionId = String(req.params.sessionId || '');
 
-    // Stateless ranged proxy handler (Vercel Serverless compatible)
     if (sessionId.startsWith('sl.')) {
       const tokenPayload = verifyStatelessDriveToken(sessionId);
       if (!tokenPayload) {
@@ -1100,7 +1108,6 @@ export function createApiApp(): express.Express {
         const arrayBuf = await driveRes.arrayBuffer();
         let buffer = Buffer.from(arrayBuf);
 
-        // If Google Drive ignored Range and sent the full small file (200 OK), slice the exact window
         if (driveRes.status === 200 && buffer.length > end - start + 1) {
           buffer = buffer.subarray(start, end + 1);
         }
@@ -1121,7 +1128,6 @@ export function createApiApp(): express.Express {
       }
     }
 
-    // Stateful disk cache handler (Express / Cloud Run)
     const safePath = getSafeDriveSessionFilePath(sessionId);
     if (!safePath) {
       return res.status(400).json({ error: 'Invalid Drive session ID.' });
@@ -1433,7 +1439,6 @@ export function createApiApp(): express.Express {
     }
   });
 
-  // Restructure & re-sync captions precisely for a user-edited [startTime, endTime] clip window
   app.post('/api/restructure-captions', upload.single('clipAudio'), async (req, res) => {
     const tempAudioPath = req.file?.path;
     let tempSlicedDriveAudio: string | null = null;
@@ -1616,7 +1621,6 @@ export function createApiApp(): express.Express {
     }
   });
 
-  // AI Hook Title & Hinglish CTA Generator for viral Shorts
   app.post('/api/polish-hook', async (req, res) => {
     try {
       const rawCategory = String(req.body?.examCategory || 'SSC').trim();
@@ -1731,4 +1735,13 @@ export function createApiApp(): express.Express {
   );
 
   return app;
+}
+
+let cachedApp: express.Express | null = null;
+
+export function getApiApp(): express.Express {
+  if (!cachedApp) {
+    cachedApp = createApiApp();
+  }
+  return cachedApp;
 }

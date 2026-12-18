@@ -93,10 +93,11 @@ export async function importVideoFromDrive(
   });
 
   if (!startRes.ok) {
-    const msg = await readErrorMessage(
-      startRes,
-      `Could not start Google Drive import (HTTP ${startRes.status}).`
-    );
+    const fallback =
+      startRes.status === 404
+        ? 'Drive import endpoint not found (HTTP 404). Ensure the latest /api routes are deployed.'
+        : `Could not start Google Drive import (HTTP ${startRes.status}).`;
+    const msg = await readErrorMessage(startRes, fallback);
     throw new Error(msg);
   }
 
