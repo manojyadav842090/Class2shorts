@@ -13,7 +13,8 @@ export interface DriveImportResult {
 const DRIVE_HOST_REGEX =
   /^https?:\/\/(drive\.google\.com|docs\.google\.com|drive\.usercontent\.google\.com)\//i;
 
-const CHUNK_SIZE_BYTES = 8 * 1024 * 1024; // 8MB chunks safely avoid proxy response size limits
+// 3MB chunks cleanly respect Vercel's 4.5MB Serverless Function payload cap & Cloud Run's 32MB cap
+const CHUNK_SIZE_BYTES = 3 * 1024 * 1024;
 
 export function isLikelyGoogleDriveUrl(input: string): boolean {
   const trimmed = input.trim();
@@ -22,17 +23,15 @@ export function isLikelyGoogleDriveUrl(input: string): boolean {
 }
 
 async function readErrorMessage(response: Response, fallback: string): Promise<string> {
-  try {
-    const data = (await response.json()) as { error?: string };
-    if (data?.error) return data.error;
-  } catch {
+  const raw = await response.text().catch(() => '');
+  if (raw) {
     try {
-      const text = await response.text();
-      if (text && text.length < 240 && !text.trim().startsWith('<')) {
-        return text.trim();
-      }
+      const data = JSON.parse(raw) as { error?: string };
+      if (data?.error) return data.error;
     } catch {
-      // ignore
+      if (raw.length < 240 && !raw.trim().startsWith('<')) {
+        return raw.trim();
+      }
     }
   }
   return fallback;
@@ -86,7 +85,7 @@ export async function importVideoFromDrive(
     message: 'Connecting to Google Drive...',
   });
 
-  // 1. Start async server-side fetch from Google Drive
+  // 1. Initialize Google Drive import (stateless ranged session on Vercel, cached on Express)
   const startRes = await fetch('/api/drive/start', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -101,81 +100,93 @@ export async function importVideoFromDrive(
     throw new Error(msg);
   }
 
-  const { sessionId } = (await startRes.json()) as { sessionId: string };
+  const startData = (await startRes.json()) as {
+    sessionId?: string;
+    stateless?: boolean;
+    filename?: string;
+    mimeType?: string;
+    totalBytes?: number;
+  };
+
+  const sessionId = startData.sessionId || '';
   if (!sessionId) {
     throw new Error('Server did not return a Drive import session ID.');
   }
 
-  // 2. Poll server download status until Google Drive transfer completes
-  let filename = 'drive_class_video.mp4';
-  let mimeType = 'video/mp4';
-  let totalBytes = 0;
+  let filename = startData.filename || 'drive_class_video.mp4';
+  let mimeType = startData.mimeType || 'video/mp4';
+  let totalBytes = startData.totalBytes || 0;
+  const isStateless = Boolean(startData.stateless) || sessionId.startsWith('sl.');
 
-  while (true) {
-    await new Promise((resolve) => setTimeout(resolve, 650));
+  // 2. For stateful Express servers, poll download progress until file is ready on server
+  if (!isStateless || totalBytes <= 0) {
+    while (true) {
+      await new Promise((resolve) => setTimeout(resolve, 650));
 
-    const statusRes = await fetch(`/api/drive/status/${encodeURIComponent(sessionId)}`);
-    if (!statusRes.ok) {
-      const msg = await readErrorMessage(
-        statusRes,
-        `Lost Drive import status (HTTP ${statusRes.status}).`
-      );
-      throw new Error(msg);
-    }
+      const statusRes = await fetch(`/api/drive/status/${encodeURIComponent(sessionId)}`);
+      if (!statusRes.ok) {
+        const msg = await readErrorMessage(
+          statusRes,
+          `Lost Drive import status (HTTP ${statusRes.status}).`
+        );
+        throw new Error(msg);
+      }
 
-    const status = (await statusRes.json()) as {
-      status: 'downloading' | 'ready' | 'error';
-      filename: string;
-      mimeType: string;
-      downloadedBytes: number;
-      totalBytes: number | null;
-      percent: number | null;
-      error: string | null;
-    };
+      const status = (await statusRes.json()) as {
+        status: 'downloading' | 'ready' | 'error';
+        filename: string;
+        mimeType: string;
+        downloadedBytes: number;
+        totalBytes: number | null;
+        percent: number | null;
+        error: string | null;
+      };
 
-    if (status.status === 'error') {
-      throw new Error(status.error || 'Failed to download video from Google Drive.');
-    }
+      if (status.status === 'error') {
+        throw new Error(status.error || 'Failed to download video from Google Drive.');
+      }
 
-    filename = status.filename || filename;
-    mimeType = status.mimeType || mimeType;
+      filename = status.filename || filename;
+      mimeType = status.mimeType || mimeType;
 
-    const dlMB = (status.downloadedBytes / (1024 * 1024)).toFixed(1);
-    const totalMB =
-      status.totalBytes && status.totalBytes > 0
-        ? ` / ${(status.totalBytes / (1024 * 1024)).toFixed(1)} MB`
-        : ' MB';
+      const dlMB = (status.downloadedBytes / (1024 * 1024)).toFixed(1);
+      const totalMB =
+        status.totalBytes && status.totalBytes > 0
+          ? ` / ${(status.totalBytes / (1024 * 1024)).toFixed(1)} MB`
+          : ' MB';
 
-    if (status.status === 'ready') {
-      totalBytes = status.totalBytes || status.downloadedBytes;
+      if (status.status === 'ready') {
+        totalBytes = status.totalBytes || status.downloadedBytes;
+        onProgress?.({
+          loadedBytes: totalBytes,
+          totalBytes,
+          percent: 55,
+          message: `Fetched ${dlMB} MB from Drive · Loading into Studio...`,
+        });
+        break;
+      }
+
+      const phase1Pct =
+        status.percent !== null ? Math.round(5 + status.percent * 0.5) : null;
+
       onProgress?.({
-        loadedBytes: totalBytes,
-        totalBytes,
-        percent: 55,
-        message: `Fetched ${dlMB} MB from Drive · Loading into Studio...`,
+        loadedBytes: status.downloadedBytes,
+        totalBytes: status.totalBytes,
+        percent: phase1Pct,
+        message: `Fetching from Google Drive (${dlMB}${totalMB})...`,
       });
-      break;
     }
-
-    // Scale Phase 1 (Drive -> Server) from 5% to 55%
-    const phase1Pct =
-      status.percent !== null ? Math.round(5 + status.percent * 0.5) : null;
-
-    onProgress?.({
-      loadedBytes: status.downloadedBytes,
-      totalBytes: status.totalBytes,
-      percent: phase1Pct,
-      message: `Fetching from Google Drive (${dlMB}${totalMB})...`,
-    });
   }
 
   if (totalBytes <= 0) {
     throw new Error('Google Drive returned an empty video file.');
   }
 
-  // 3. Stream into browser in <= 8MB chunks (avoids Cloud Run 32MB HTTP/1.1 response limit)
+  // 3. Stream into browser in <= 3MB chunks (works reliably on Vercel & Cloud Run)
   const chunks: BlobPart[] = [];
   let offset = 0;
+  const pctFloor = isStateless ? 10 : 55;
+  const pctSpan = isStateless ? 89 : 44;
 
   while (offset < totalBytes) {
     const end = Math.min(totalBytes - 1, offset + CHUNK_SIZE_BYTES - 1);
@@ -184,7 +195,7 @@ export async function importVideoFromDrive(
     offset += chunkBuf.byteLength;
 
     const transferRatio = Math.min(1, offset / totalBytes);
-    const overallPct = Math.min(99, Math.round(55 + transferRatio * 44));
+    const overallPct = Math.min(99, Math.round(pctFloor + transferRatio * pctSpan));
     const loadedMB = (offset / (1024 * 1024)).toFixed(1);
     const fullMB = (totalBytes / (1024 * 1024)).toFixed(1);
 
@@ -192,7 +203,9 @@ export async function importVideoFromDrive(
       loadedBytes: offset,
       totalBytes,
       percent: overallPct,
-      message: `Loading into browser editor (${loadedMB} / ${fullMB} MB)...`,
+      message: `${
+        isStateless ? 'Streaming from Google Drive' : 'Loading into browser editor'
+      } (${loadedMB} / ${fullMB} MB)...`,
     });
 
     if (chunkBuf.byteLength === 0) break;

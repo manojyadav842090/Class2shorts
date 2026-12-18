@@ -97,6 +97,100 @@ async function fileToBase64(file: File): Promise<string> {
   return btoa(binary);
 }
 
+async function readJsonResponse<T>(res: Response, fallbackMsg: string): Promise<T> {
+  const raw = await res.text();
+  let parsed: (T & { error?: string }) | null = null;
+  if (raw) {
+    try {
+      parsed = JSON.parse(raw) as T & { error?: string };
+    } catch {
+      if (!res.ok) {
+        if (res.status === 413) {
+          throw new Error(
+            'Uploaded clip was too large for the serverless limit. Retrying with compressed audio is recommended.'
+          );
+        }
+        if (res.status === 504) {
+          throw new Error(
+            'Request timed out on the server. Please try a shorter clip or paste a lecture transcript.'
+          );
+        }
+        throw new Error(`${fallbackMsg} (HTTP ${res.status})`);
+      }
+      throw new Error('Server returned an unexpected non-JSON response.');
+    }
+  }
+  if (!res.ok) {
+    throw new Error(parsed?.error || `${fallbackMsg} (HTTP ${res.status})`);
+  }
+  return (parsed || {}) as T;
+}
+
+async function uploadMediaViaGeminiResumable(
+  file: File,
+  onStatus: (msg: string) => void
+): Promise<{ fileUri: string; mimeType: string; name?: string }> {
+  onStatus('Starting secure Gemini media upload...');
+  const startRes = await fetch('/api/gemini-upload/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      mimeType: file.type || 'audio/mp3',
+      sizeBytes: file.size,
+      displayName: file.name,
+    }),
+  });
+  const startData = await readJsonResponse<{ uploadToken?: string; mimeType?: string }>(
+    startRes,
+    'Could not initialize Gemini upload'
+  );
+  if (!startData.uploadToken) {
+    throw new Error('Server did not provide a Gemini upload session.');
+  }
+
+  // Exact 3.0 MiB (multiple of 256 KB required by Google UploadServer, safely under Vercel's 4.5MB body cap)
+  const CHUNK_BYTES = 12 * 256 * 1024;
+  let offset = 0;
+  let uploadedFile: { uri?: string; mimeType?: string; name?: string } | null = null;
+
+  while (offset < file.size) {
+    const end = Math.min(file.size, offset + CHUNK_BYTES);
+    const isFinal = end >= file.size;
+    const pct = Math.min(99, Math.round((end / file.size) * 100));
+    onStatus(`Uploading audio to Gemini (${pct}%)...`);
+
+    const chunkForm = new FormData();
+    chunkForm.append('uploadToken', startData.uploadToken);
+    chunkForm.append('offset', String(offset));
+    chunkForm.append('isFinal', String(isFinal));
+    chunkForm.append('mimeType', startData.mimeType || file.type || 'audio/mp3');
+    chunkForm.append('chunk', file.slice(offset, end), 'chunk.bin');
+
+    const chunkRes = await fetch('/api/gemini-upload/chunk', {
+      method: 'POST',
+      body: chunkForm,
+    });
+    const chunkJson = await readJsonResponse<{
+      done?: boolean;
+      file?: { uri?: string; mimeType?: string; name?: string } | null;
+    }>(chunkRes, 'Gemini media chunk upload failed');
+
+    if (isFinal) {
+      uploadedFile = chunkJson.file || null;
+    }
+    offset = end;
+  }
+
+  if (!uploadedFile?.uri) {
+    throw new Error('Gemini upload completed without returning a file URI.');
+  }
+  return {
+    fileUri: uploadedFile.uri,
+    mimeType: uploadedFile.mimeType || startData.mimeType || file.type || 'audio/mp3',
+    name: uploadedFile.name,
+  };
+}
+
 function readVideoMetadata(file: File): Promise<VideoMetadata> {
   return new Promise((resolve) => {
     const url = URL.createObjectURL(file);
@@ -431,23 +525,41 @@ export default function App() {
         formData.append('videoDurationSec', String(activeVideoMeta.durationSec));
       }
 
-      // If no transcript was pasted, analyze media via server-cached Drive file or browser upload
+      // If no transcript was pasted, send media within Vercel's 4.5MB limit (or via Gemini Resumable Upload)
       if (activeVideoFile && !transcript.trim()) {
-        if (activeDriveSessionId) {
+        const isStatefulServerDrive =
+          Boolean(activeDriveSessionId) && !activeDriveSessionId!.startsWith('sl.');
+
+        if (isStatefulServerDrive) {
           setAnalysisStatus('Analyzing Google Drive class directly with Gemini 2.5 Flash...');
-          formData.append('driveSessionId', activeDriveSessionId);
+          formData.append('driveSessionId', activeDriveSessionId!);
         } else {
-          const DIRECT_LIMIT_BYTES = 16 * 1024 * 1024;
-          if (activeVideoFile.size <= DIRECT_LIMIT_BYTES) {
-            setAnalysisStatus('Uploading class video to Gemini 2.5 Flash...');
-            formData.append('media', activeVideoFile);
-          } else {
+          // Stay safely below Vercel's 4.5MB Serverless Function request limit
+          const VERCEL_SAFE_DIRECT_BYTES = 3.2 * 1024 * 1024;
+          let mediaToSend: File = activeVideoFile;
+
+          if (mediaToSend.size > VERCEL_SAFE_DIRECT_BYTES) {
             setAnalysisStatus('Extracting compact lecture audio track in browser...');
-            const audioFile = await extractCompactAudioForAI(activeVideoFile, (msg) =>
+            mediaToSend = await extractCompactAudioForAI(activeVideoFile, (msg) =>
               setAnalysisStatus(msg)
             );
-            setAnalysisStatus('Sending extracted audio to Gemini 2.5 Flash...');
-            formData.append('media', audioFile);
+          }
+
+          if (mediaToSend.size <= VERCEL_SAFE_DIRECT_BYTES) {
+            setAnalysisStatus('Uploading class lecture to Gemini 2.5 Flash...');
+            formData.append('media', mediaToSend);
+          } else {
+            // Long class audio (>3.2MB) uploads straight to Gemini Files API so Vercel limit is never hit
+            const uploadedRef = await uploadMediaViaGeminiResumable(
+              mediaToSend,
+              setAnalysisStatus
+            );
+            setAnalysisStatus('Analyzing class audio with Gemini 2.5 Flash...');
+            formData.append('geminiFileUri', uploadedRef.fileUri);
+            formData.append('geminiFileMimeType', uploadedRef.mimeType);
+            if (uploadedRef.name) {
+              formData.append('geminiFileName', uploadedRef.name);
+            }
           }
         }
       } else {
@@ -459,15 +571,10 @@ export default function App() {
         body: formData,
       });
 
-      const data = (await response.json()) as {
+      const data = await readJsonResponse<{
         lectureSummary?: string;
         segments?: ViralShortSegment[];
-        error?: string;
-      };
-
-      if (!response.ok) {
-        throw new Error(data.error || 'Failed to analyze class lecture.');
-      }
+      }>(response, 'Failed to analyze class lecture');
 
       const foundSegments = data.segments || [];
       if (foundSegments.length === 0) {
@@ -515,11 +622,14 @@ export default function App() {
             .join('\n')
         : '';
 
+    const useStatefulServerDrive =
+      Boolean(driveSessionId) && !driveSessionId!.startsWith('sl.');
+
     setCaptionSyncJobs((prev) => ({
       ...prev,
       [segment.id]: {
         loading: true,
-        status: driveSessionId
+        status: useStatefulServerDrive
           ? 'Slicing Drive audio on server...'
           : videoFile
           ? 'Preparing clip audio...'
@@ -532,8 +642,8 @@ export default function App() {
       let base64Audio: string | undefined;
       let audioMimeType: string | undefined;
 
-      // For local video files (when no server Drive session is available), slice tiny clip audio in browser
-      if (videoFile && !driveSessionId) {
+      // Slice clip audio in browser for local files & Vercel stateless Drive files
+      if (videoFile && !useStatefulServerDrive) {
         try {
           const clipAudio = await extractClipAudioForCaptions(
             videoFile,
@@ -545,7 +655,7 @@ export default function App() {
                 [segment.id]: { loading: true, status: msg, error: null },
               }))
           );
-          if (clipAudio.size >= 128 && clipAudio.size <= 3 * 1024 * 1024) {
+          if (clipAudio.size >= 128 && clipAudio.size <= 2.5 * 1024 * 1024) {
             base64Audio = await fileToBase64(clipAudio);
             audioMimeType = clipAudio.type || 'audio/mp3';
           }
@@ -785,17 +895,12 @@ export default function App() {
         }),
       });
 
-      const data = (await res.json()) as {
+      const data = await readJsonResponse<{
         hooks?: string[];
         youtubeDescription?: string;
         telegramPost?: string;
         hashtags?: string[];
-        error?: string;
-      };
-
-      if (!res.ok) {
-        throw new Error(data.error || 'Could not generate AI hook alternatives.');
-      }
+      }>(res, 'Could not generate AI hook alternatives');
 
       const hooks = Array.isArray(data.hooks) ? data.hooks.filter(Boolean) : [];
       if (hooks.length === 0) {
