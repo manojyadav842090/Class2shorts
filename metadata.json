@@ -1,0 +1,6 @@
+{
+  "name": "Steller Exam Prep - Class-to-Shorts Studio",
+  "description": "AI-powered Class-to-Shorts studio for Indian Government Exam prep (SSC, Banking & Insurance, Railway, UP State Exams) with Gemini 2.5 Flash moment detection and browser-based 9:16 FFmpeg rendering.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
