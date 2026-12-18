@@ -9,13 +9,23 @@ import { promisify } from 'util';
 import dotenv from 'dotenv';
 import { GoogleGenAI, Type } from '@google/genai';
 
-dotenv.config();
+if (!process.env.VERCEL) {
+  try {
+    dotenv.config();
+  } catch {
+    // ignore in serverless
+  }
+}
 
 const execFileAsync = promisify(execFile);
 
 const uploadDir = path.join(os.tmpdir(), 'steller-exam-prep-uploads');
-if (!fs.existsSync(uploadDir)) {
-  fs.mkdirSync(uploadDir, { recursive: true });
+try {
+  if (!fs.existsSync(uploadDir)) {
+    fs.mkdirSync(uploadDir, { recursive: true });
+  }
+} catch {
+  // ignore
 }
 
 const upload = multer({
@@ -37,8 +47,12 @@ const MAX_CHUNK_BYTES = 3 * 1024 * 1024; // 3MB safely fits under Vercel's 4.5MB
 const DRIVE_SESSION_TTL_MS = 45 * 60 * 1000;
 
 const driveCacheDir = path.join(os.tmpdir(), 'steller-drive-cache');
-if (!fs.existsSync(driveCacheDir)) {
-  fs.mkdirSync(driveCacheDir, { recursive: true });
+try {
+  if (!fs.existsSync(driveCacheDir)) {
+    fs.mkdirSync(driveCacheDir, { recursive: true });
+  }
+} catch {
+  // ignore
 }
 
 interface DriveSessionRecord {
@@ -1744,4 +1758,29 @@ export function getApiApp(): express.Express {
     cachedApp = createApiApp();
   }
   return cachedApp;
+}
+
+export function handleApiRequest(req: unknown, res: unknown) {
+  try {
+    const app = getApiApp();
+    return app(req as express.Request, res as express.Response);
+  } catch (err) {
+    console.error('[api-handler] Fatal error:', err);
+    const anyRes = res as {
+      headersSent?: boolean;
+      statusCode?: number;
+      setHeader?: (name: string, value: string) => void;
+      end?: (body: string) => void;
+    };
+    if (anyRes && !anyRes.headersSent && typeof anyRes.end === 'function') {
+      anyRes.statusCode = 500;
+      anyRes.setHeader?.('Content-Type', 'application/json');
+      anyRes.end(
+        JSON.stringify({
+          error: err instanceof Error ? err.message : 'Server initialization error.',
+        })
+      );
+    }
+    return undefined;
+  }
 }

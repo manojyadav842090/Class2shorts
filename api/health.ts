@@ -1,4 +1,4 @@
-import { getApiApp } from './_apiApp';
+import { handleApiRequest } from './_apiApp.js';
 
 export const config = {
   api: {
@@ -6,4 +6,6 @@ export const config = {
   },
 };
 
-export default getApiApp();
+export default function handler(req: unknown, res: unknown) {
+  return handleApiRequest(req, res);
+}
