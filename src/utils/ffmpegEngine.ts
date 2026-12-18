@@ -526,7 +526,12 @@ export async function renderProShort(params: RenderShortParams): Promise<{
       overlayFiles.header = headerFile;
     }
 
-    if (brandSettings.showCaptions && segment.captions.length > 0) {
+    const showCaptionsOnVideo =
+      segment.showCaptions !== undefined
+        ? segment.showCaptions
+        : brandSettings.showCaptions;
+
+    if (showCaptionsOnVideo && segment.captions.length > 0) {
       const activeCaptions = segment.captions
         .filter((c) => c.text.trim().length > 0 && c.endOffsetSec > c.startOffsetSec)
         .slice(0, 32);

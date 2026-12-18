@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Captions,
   Check,
   ChevronDown,
   ChevronUp,
@@ -52,6 +53,7 @@ interface ShortSegmentCardProps {
   hookAlternatives?: string[];
   hookError?: string | null;
   hasBgMusicUploaded?: boolean;
+  globalShowCaptions?: boolean;
   onOpenAudioSettings?: () => void;
   onSelect: () => void;
   onSeekVideo: (seconds: number, playbackSpeed: number) => void;
@@ -81,6 +83,7 @@ export function ShortSegmentCard({
   hookAlternatives,
   hookError,
   hasBgMusicUploaded = false,
+  globalShowCaptions = true,
   onOpenAudioSettings,
   onSelect,
   onSeekVideo,
@@ -112,6 +115,8 @@ export function ShortSegmentCard({
 
   const speed: PlaybackSpeed = segment.playbackSpeed || 1;
   const captionOffsetSec = Number(segment.captionOffsetSec) || 0;
+  const showCaptionsOnVideo =
+    segment.showCaptions !== undefined ? segment.showCaptions : globalShowCaptions;
   const selectedDesignId: ReelDesignId = segment.designId || 'stellar-classic';
   const frameMode: VideoFrameMode = segment.frameMode || 'fit-16-9';
   const activeDesign =
@@ -301,7 +306,7 @@ export function ShortSegmentCard({
         <div className="flex items-center gap-1.5 shrink-0 pt-0.5">
           <button
             type="button"
-            disabled={isPolishingHook || isAnyRendering}
+            disabled={isPolishingHook}
             onClick={(e) => {
               e.stopPropagation();
               onSelect();
@@ -468,7 +473,7 @@ export function ShortSegmentCard({
 
         <button
           type="button"
-          disabled={isRestructuringCaptions || isAnyRendering}
+          disabled={isRestructuringCaptions}
           onClick={(e) => {
             e.stopPropagation();
             onSelect();
@@ -476,7 +481,7 @@ export function ShortSegmentCard({
           }}
           className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${
             timeRangeModified
-              ? 'border-amber-500 bg-amber-50 text-amber-900 hover:bg-amber-100 dark:border-amber-500/70 dark:bg-amber-500/15 dark:text-amber-300'
+              ? 'border-amber-500 bg-amber-50 text-amber-900 hover:bg-amber-100 dark:border-amber-400 dark:bg-amber-500/20 dark:text-amber-300 dark:hover:bg-amber-500/30'
               : 'border-slate-300 bg-[#F8FAFC] text-slate-700 hover:border-slate-400 hover:bg-white dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
           }`}
         >
@@ -493,6 +498,16 @@ export function ShortSegmentCard({
           )}
         </button>
       </div>
+
+      {restructureError && (
+        <div
+          role="alert"
+          className="mt-2.5 flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-500/30 dark:bg-rose-950/40 dark:text-rose-200"
+        >
+          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
+          <span>{restructureError}</span>
+        </div>
+      )}
 
       {/* 5 Reel Design Styles + Lecture Board Framing */}
       <div className="mt-3.5 border-t border-slate-200/90 pt-3 space-y-3 dark:border-slate-800/80">
@@ -576,16 +591,6 @@ export function ShortSegmentCard({
         </div>
       </div>
 
-      {restructureError && (
-        <div
-          role="alert"
-          className="mt-2.5 flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-500/30 dark:bg-rose-950/40 dark:text-rose-200"
-        >
-          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
-          <span>{restructureError}</span>
-        </div>
-      )}
-
       {/* Collapsible Captions */}
       <div className="mt-3.5 border-t border-slate-200/90 pt-3 dark:border-slate-800/80">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -603,6 +608,11 @@ export function ShortSegmentCard({
               <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
             )}
             <span>Captions ({segment.captions.length})</span>
+            {!showCaptionsOnVideo && (
+              <span className="rounded border border-amber-400/50 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300">
+                Hidden · Header Only
+              </span>
+            )}
           </button>
 
           <div className="flex items-center gap-3 text-xs">
@@ -618,17 +628,30 @@ export function ShortSegmentCard({
               <span>Add</span>
             </button>
             {segment.captions.length > 0 && (
-              <button
-                type="button"
-                disabled={isRestructuringCaptions}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleAutoFitTimings();
-                }}
-                className="font-medium text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white transition-colors cursor-pointer"
-              >
-                Fit
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled={isRestructuringCaptions}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleAutoFitTimings();
+                  }}
+                  className="font-medium text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white transition-colors cursor-pointer"
+                >
+                  Fit
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onUpdateSegment({ ...segment, captions: [] });
+                  }}
+                  title="Remove all subtitle lines from this clip"
+                  className="font-medium text-slate-500 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400 transition-colors cursor-pointer"
+                >
+                  Clear
+                </button>
+              </>
             )}
             <button
               type="button"
@@ -862,65 +885,128 @@ export function ShortSegmentCard({
         )}
       </div>
 
-      {/* Render Action Footer + 1-Click Background Music Toggle */}
+      {/* Render Action Footer + 1-Click Bottom Captions & Background Music Toggles */}
       <div className="mt-3.5 border-t border-slate-200/90 pt-3.5 dark:border-slate-800/80">
-        {/* 1-Click Include Background Music Switch */}
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200/90 bg-[#F4F7FB] px-3 py-2 dark:border-slate-800 dark:bg-[#0B111E]">
-          <div className="flex items-center gap-2 min-w-0">
-            <Music className="h-3.5 w-3.5 shrink-0 text-[#1B439B] dark:text-amber-400" />
-            <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-              Include Background Music
-            </span>
-            {!hasBgMusicUploaded && onOpenAudioSettings && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpenAudioSettings();
-                }}
-                className="text-[11px] font-medium text-[#1B439B] hover:underline dark:text-sky-400 cursor-pointer"
-              >
-                (Upload track)
-              </button>
-            )}
-          </div>
+        <div className="mb-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+          {/* 1-Click Show/Hide Bottom Captions Switch (Keep Header Only) */}
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200/90 bg-[#F4F7FB] px-3 py-2 dark:border-slate-800 dark:bg-[#0B111E]">
+            <div className="flex items-center gap-2 min-w-0">
+              <Captions className="h-3.5 w-3.5 shrink-0 text-[#1B439B] dark:text-amber-400" />
+              <div className="min-w-0">
+                <span className="block truncate text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  Bottom Captions
+                </span>
+                <span className="block truncate text-[10px] text-slate-500 dark:text-slate-400">
+                  {showCaptionsOnVideo ? 'Shown on video' : 'Hidden (Header only)'}
+                </span>
+              </div>
+            </div>
 
-          <button
-            type="button"
-            role="switch"
-            aria-checked={Boolean(segment.includeBgMusic)}
-            onClick={(e) => {
-              e.stopPropagation();
-              onUpdateSegment({
-                ...segment,
-                includeBgMusic: !segment.includeBgMusic,
-              });
-            }}
-            className="inline-flex items-center gap-2 cursor-pointer"
-          >
-            <span
-              className={`font-mono text-[11px] font-bold ${
-                segment.includeBgMusic
-                  ? 'text-emerald-700 dark:text-emerald-400'
-                  : 'text-slate-500 dark:text-slate-400'
-              }`}
-            >
-              {segment.includeBgMusic ? 'ON' : 'OFF'}
-            </span>
-            <span
-              className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-                segment.includeBgMusic
-                  ? 'bg-[#1B439B] dark:bg-amber-500'
-                  : 'bg-slate-300 dark:bg-slate-700'
-              }`}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={showCaptionsOnVideo}
+              aria-label="Toggle Bottom Captions on Reel"
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelect();
+                onUpdateSegment({
+                  ...segment,
+                  showCaptions: !showCaptionsOnVideo,
+                });
+              }}
+              className="inline-flex items-center gap-2 shrink-0 cursor-pointer"
             >
               <span
-                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
-                  segment.includeBgMusic ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                className={`font-mono text-[11px] font-bold ${
+                  showCaptionsOnVideo
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-slate-500 dark:text-slate-400'
                 }`}
-              />
-            </span>
-          </button>
+              >
+                {showCaptionsOnVideo ? 'ON' : 'OFF'}
+              </span>
+              <span
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                  showCaptionsOnVideo
+                    ? 'bg-[#1B439B] dark:bg-amber-500'
+                    : 'bg-slate-300 dark:bg-slate-700'
+                }`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                    showCaptionsOnVideo ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                  }`}
+                />
+              </span>
+            </button>
+          </div>
+
+          {/* 1-Click Include Background Music Switch */}
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200/90 bg-[#F4F7FB] px-3 py-2 dark:border-slate-800 dark:bg-[#0B111E]">
+            <div className="flex items-center gap-2 min-w-0">
+              <Music className="h-3.5 w-3.5 shrink-0 text-[#1B439B] dark:text-amber-400" />
+              <div className="min-w-0">
+                <span className="block truncate text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  Background Music
+                </span>
+                {!hasBgMusicUploaded && onOpenAudioSettings ? (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenAudioSettings();
+                    }}
+                    className="block truncate text-[10px] font-medium text-[#1B439B] hover:underline dark:text-sky-400 cursor-pointer"
+                  >
+                    Upload track
+                  </button>
+                ) : (
+                  <span className="block truncate text-[10px] text-slate-500 dark:text-slate-400">
+                    {segment.includeBgMusic ? 'Mixed under voice' : 'Original voice only'}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={Boolean(segment.includeBgMusic)}
+              aria-label="Include Background Music"
+              onClick={(e) => {
+                e.stopPropagation();
+                onUpdateSegment({
+                  ...segment,
+                  includeBgMusic: !segment.includeBgMusic,
+                });
+              }}
+              className="inline-flex items-center gap-2 shrink-0 cursor-pointer"
+            >
+              <span
+                className={`font-mono text-[11px] font-bold ${
+                  segment.includeBgMusic
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                {segment.includeBgMusic ? 'ON' : 'OFF'}
+              </span>
+              <span
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                  segment.includeBgMusic
+                    ? 'bg-[#1B439B] dark:bg-amber-500'
+                    : 'bg-slate-300 dark:bg-slate-700'
+                }`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                    segment.includeBgMusic ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                  }`}
+                />
+              </span>
+            </button>
+          </div>
         </div>
 
         {isRenderingThis && activeRenderingJob && (

@@ -123,6 +123,7 @@ export interface ViralShortSegment {
   designId?: ReelDesignId;
   frameMode?: VideoFrameMode;
   captionOffsetSec?: number;
+  showCaptions?: boolean;
   includeBgMusic?: boolean;
   captions: CaptionLine[];
   youtubeDescription: string;

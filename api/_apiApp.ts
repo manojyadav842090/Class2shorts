@@ -156,10 +156,18 @@ function decryptSecretUrl(token: string): string | null {
 }
 
 function getGeminiApiKey(): string {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const candidates = [
+    process.env.GEMINI_API_KEY,
+    process.env.GOOGLE_API_KEY,
+    process.env.GOOGLE_GEMINI_API_KEY,
+    process.env.VITE_GEMINI_API_KEY,
+  ];
+  const apiKey = candidates
+    .map((v) => (v || '').trim())
+    .find((v) => v.length > 0 && v !== 'MY_GEMINI_API_KEY');
   if (!apiKey) {
     throw new Error(
-      'GEMINI_API_KEY is not configured on the server. Add GEMINI_API_KEY in Vercel Settings > Environment Variables (or AI Studio Secrets) and redeploy.'
+      'GEMINI_API_KEY is missing in Vercel Environment Variables. Go to Vercel Project → Settings → Environment Variables, add GEMINI_API_KEY (select Production + Preview), and Redeploy.'
     );
   }
   return apiKey;
@@ -463,7 +471,18 @@ function extractFilenameFromDisposition(header: string | null): string | null {
     }
   }
   const simpleMatch = header.match(/filename="?([^";\r\n]+)"?/i);
-  return simpleMatch?.[1] || null;
+  if (!simpleMatch?.[1]) return null;
+  const rawName = simpleMatch[1];
+  // Fetch reads Content-Disposition as Latin-1; recover UTF-8 bytes for Hindi/Unicode titles
+  try {
+    const decoded = Buffer.from(rawName, 'latin1').toString('utf8');
+    if (decoded && !decoded.includes('\uFFFD')) {
+      return decoded;
+    }
+  } catch {
+    // fallback to rawName
+  }
+  return rawName;
 }
 
 function mergeCookies(existing: string, setCookieHeaders: string[]): string {

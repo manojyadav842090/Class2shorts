@@ -395,26 +395,43 @@ export default function App() {
   const selectedSegment =
     segments.find((s) => s.id === selectedSegmentId) || segments[0] || null;
 
-  const isAnyRendering = Object.values(renderVariants).some((variantMap) =>
-    Object.values(variantMap).some(
+  const isAnyRendering = segments.some((seg) => {
+    const variantMap = renderVariants[seg.id];
+    if (!variantMap) return false;
+    return Object.values(variantMap).some(
       (job) =>
         job &&
         job.stage !== 'idle' &&
         job.stage !== 'completed' &&
         job.stage !== 'error'
-    )
-  );
+    );
+  });
+
+  const resetAllRenderStates = () => {
+    Object.values(renderVariants).forEach((variantMap) => {
+      Object.values(variantMap).forEach((job) => {
+        if (job?.outputUrl) {
+          URL.revokeObjectURL(job.outputUrl);
+        }
+      });
+    });
+    setRenderVariants({});
+    setBatchStatusBySeg({});
+    setCaptionSyncJobs({});
+  };
 
   const handleSelectVideoFile = async (file: File) => {
     setAnalysisError(null);
     setDriveError(null);
     setDriveSessionId(null);
+    resetAllRenderStates();
     const meta = await readVideoMetadata(file);
     setVideoFile(file);
     setVideoMeta(meta);
   };
 
   const handleClearVideo = () => {
+    resetAllRenderStates();
     setVideoFile(null);
     setVideoMeta(null);
     setDriveSessionId(null);
@@ -644,25 +661,33 @@ export default function App() {
 
       // Slice clip audio in browser for local files & Vercel stateless Drive files
       if (videoFile && !useStatefulServerDrive) {
-        try {
-          const clipAudio = await extractClipAudioForCaptions(
-            videoFile,
-            startSec,
-            durationSec,
-            (msg) =>
-              setCaptionSyncJobs((prev) => ({
-                ...prev,
-                [segment.id]: { loading: true, status: msg, error: null },
-              }))
-          );
-          if (clipAudio.size >= 128 && clipAudio.size <= 2.5 * 1024 * 1024) {
-            base64Audio = await fileToBase64(clipAudio);
-            audioMimeType = clipAudio.type || 'audio/mp3';
-          }
-        } catch (audioErr) {
-          // Non-fatal fallback if we still have transcript or draft captions
+        if (isAnyRendering) {
           if (!transcript.trim() && !existingCaptionsText) {
-            throw audioErr;
+            throw new Error(
+              'A Short is currently rendering in FFmpeg. Wait a moment for it to finish, then click Re-Sync New Range.'
+            );
+          }
+        } else {
+          try {
+            const clipAudio = await extractClipAudioForCaptions(
+              videoFile,
+              startSec,
+              durationSec,
+              (msg) =>
+                setCaptionSyncJobs((prev) => ({
+                  ...prev,
+                  [segment.id]: { loading: true, status: msg, error: null },
+                }))
+            );
+            if (clipAudio.size >= 128 && clipAudio.size <= 2.5 * 1024 * 1024) {
+              base64Audio = await fileToBase64(clipAudio);
+              audioMimeType = clipAudio.type || 'audio/mp3';
+            }
+          } catch (audioErr) {
+            // Non-fatal fallback if we still have transcript or draft captions
+            if (!transcript.trim() && !existingCaptionsText) {
+              throw audioErr;
+            }
           }
         }
       }
@@ -780,6 +805,32 @@ export default function App() {
       if (selectedSegmentId === id) {
         setSelectedSegmentId(next[0]?.id || null);
       }
+      return next;
+    });
+    setRenderVariants((prev) => {
+      const removed = prev[id];
+      if (removed) {
+        Object.values(removed).forEach((job) => {
+          if (job?.outputUrl) URL.revokeObjectURL(job.outputUrl);
+        });
+      }
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    setBatchStatusBySeg((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    setCaptionSyncJobs((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    setHookJobs((prev) => {
+      const next = { ...prev };
+      delete next[id];
       return next;
     });
   };
@@ -1347,6 +1398,7 @@ export default function App() {
                         hookAlternatives={hookJob?.hooks}
                         hookError={hookJob?.error}
                         hasBgMusicUploaded={Boolean(bgMusicBlob)}
+                        globalShowCaptions={brandSettings.showCaptions}
                         onOpenAudioSettings={() => setSettingsOpen(true)}
                         onSelect={() => setSelectedSegmentId(seg.id)}
                         onSeekVideo={handleSeekSourceVideo}

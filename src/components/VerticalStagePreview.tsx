@@ -164,6 +164,10 @@ export function VerticalStagePreview({
   const frameMode = selectedSegment?.frameMode || 'fit-16-9';
   const playbackSpeed = selectedSegment?.playbackSpeed || 1;
   const captionOffsetSec = Number(selectedSegment?.captionOffsetSec) || 0;
+  const segmentShowCaptions =
+    selectedSegment?.showCaptions !== undefined
+      ? selectedSegment.showCaptions
+      : brandSettings.showCaptions;
 
   const { startSec, endSec, durationSec } = selectedSegment
     ? getClipDurationSeconds(
@@ -845,7 +849,7 @@ export function VerticalStagePreview({
 
               {/* Bottom Captions + Footer */}
               <div className="relative z-10 flex flex-col items-center gap-3 px-3.5 pb-4">
-                {brandSettings.showCaptions && displayedCaption && (
+                {segmentShowCaptions && displayedCaption && (
                   <div
                     className={`w-full rounded-xl border px-3 py-2 text-center text-[11px] font-extrabold leading-snug shadow-[0_6px_18px_rgba(0,0,0,0.4)] ${captionStyleClass}`}
                   >
@@ -853,7 +857,7 @@ export function VerticalStagePreview({
                   </div>
                 )}
 
-                {brandSettings.showCaptions && !displayedCaption && !isPlayingLive && (
+                {segmentShowCaptions && !displayedCaption && !isPlayingLive && (
                   <div
                     className={`w-full rounded-xl border px-3 py-2 text-center text-[11px] font-extrabold leading-snug shadow-[0_6px_18px_rgba(0,0,0,0.4)] ${captionStyleClass}`}
                   >

@@ -294,12 +294,12 @@ export function ClassUploadPanel({
                 <span className="truncate font-medium text-slate-800 dark:text-slate-200">
                   {videoMeta.name}
                 </span>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums">
+                <span aria-hidden="true" className="shrink-0">·</span>
+                <span className="shrink-0 whitespace-nowrap font-mono tabular-nums">
                   {formatSecondsToMMSS(videoMeta.durationSec)}
                 </span>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums">
+                <span aria-hidden="true" className="shrink-0">·</span>
+                <span className="shrink-0 whitespace-nowrap font-mono tabular-nums">
                   {formatBytes(videoMeta.sizeBytes)}
                 </span>
               </div>
